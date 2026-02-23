@@ -10,6 +10,7 @@ import requests
 import requests_cache
 from bs4 import BeautifulSoup 
 
+#rule-based classifier, keywords/phrases searched
 CTA_REFERENCE: Dict[str, List[str]] = {
     "Applied Artificial Intelligence": [
         "artificial intelligence",
@@ -132,25 +133,28 @@ CTA_REFERENCE: Dict[str, List[str]] = {
     ],
 }
 
-
+#if url is not a string, return None
 def normalize_url(url: str) -> Optional[str]:
     if not isinstance(url, str):
         return None
         return None
 
+    #trim spaces
     candidate = url.strip()
     if not candidate:
         return None
 
+    #adds https:// if not present
     if not re.match(r"^https?://", candidate, flags=re.IGNORECASE):
         candidate = f"https://{candidate}"
 
+    #makes URL consistent
     parsed = urlparse(candidate)
     if not parsed.netloc:
         return None
     return candidate
 
-
+#strip non-readable parts, messy html into searchable text
 def extract_visible_text(html: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
 
@@ -161,7 +165,7 @@ def extract_visible_text(html: str) -> str:
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
-
+#download site/extract text
 def fetch_website_text(session: requests.Session, url: str, timeout: int = 12) -> Tuple[str, str]:
     last_error = ""
     normalized = normalize_url(url)
@@ -189,7 +193,7 @@ def fetch_website_text(session: requests.Session, url: str, timeout: int = 12) -
 
     return "", f"request_failed:{last_error[:200]}"
 
-
+#keyword-based classification, list of matches, numeric confidence score
 def classify_text(text: str, min_hits: int = 1) -> Tuple[List[str], Dict[str, float], Dict[str, List[str]]]:
     lowered = text.lower()
     labels: List[str] = []
