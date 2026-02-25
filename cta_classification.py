@@ -227,6 +227,7 @@ def classify_dataframe(
     scrape_statuses: List[str] = []
     cta_labels_out: List[str] = []
     cta_confidence_out: List[str] = []
+    #check confidence formula
     cta_evidence_out: List[str] = []
 
     for idx, raw_url in enumerate(df[website_column].fillna(""), start=1):
