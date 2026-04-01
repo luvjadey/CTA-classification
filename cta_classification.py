@@ -148,7 +148,8 @@ def classify_with_ollama(
         "- aircraft document management software → not defense tech → []\n"
         "- shrimp farming → not defense tech → []\n"
         "- business analytics platform → not defense tech → []\n"
-        "- alcohol dispensing software → not defense tech → []\n\n"
+        "- alcohol dispensing software → not defense tech → []\n"
+        "- optical design software for commercial use → not defense tech → []\n\n"
         "Examples of correct classifications:\n"
         "- company that builds high-energy laser weapons → Scaled Directed Energy: 0.95\n"
         "- company developing autonomous underwater vehicles for Navy ISR → Applied Artificial Intelligence: 0.92\n"
@@ -156,9 +157,9 @@ def classify_with_ollama(
         "- company producing synthetic biology for military sustainment → Biomanufacturing: 0.91\n\n"
         "Rules:\n"
         "- Only classify if the company's PRIMARY product or service is a weapon, military sensor, defense system, or dual-use military technology\n"
-        "- Do NOT classify based on indirect or tangential connections\n"
+        "- Do NOT classify based on indirect or tangential connections to defense\n"
         "- Return multiple CTAs only if the company genuinely operates across multiple defense areas\n"
-        "- Use the EXACT label names below\n"
+        "- Use the EXACT label names listed below\n"
         "- When confident, use 0.90 or higher\n\n"
         f"Official CTAs:\n{category_lines}\n\n"
         f"Company Information:\n{combined_text}\n\n"
@@ -184,8 +185,8 @@ def classify_with_ollama(
         response.raise_for_status()
         content = response.json().get("response", "{}")
         result = CTAResult.model_validate_json(content)
-        # strip out anything the model hallucinated that isn't in our official 6-cta list
-        valid = [m for m in result.classifications if m.label in VALID_CTA_LABELS]
+        # strip out hallucinated labels and anything the model returned with 0.00 confidence
+        valid = [m for m in result.classifications if m.label in VALID_CTA_LABELS and m.confidence > 0.0]
         return CTAResult(classifications=valid)
     except (requests.RequestException, ValidationError, ValueError) as exc:
         logging.warning("ollama classification failed: %s", exc)
