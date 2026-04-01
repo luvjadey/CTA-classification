@@ -137,7 +137,6 @@ CTA_REFERENCE: Dict[str, List[str]] = {
 def normalize_url(url: str) -> Optional[str]:
     if not isinstance(url, str):
         return None
-        return None
 
     #trim spaces
     candidate = url.strip()
@@ -223,16 +222,15 @@ def classify_dataframe(
     requests_cache.install_cache("cta_http_cache", backend="sqlite", expire_after=60 * 60 * 24)
     session = requests.Session()
 
-    scraped_texts: List[str] = []
+    website_descriptions: List[str] = []
     scrape_statuses: List[str] = []
     cta_labels_out: List[str] = []
     cta_confidence_out: List[str] = []
-    #check confidence formula
     cta_evidence_out: List[str] = []
 
     for idx, raw_url in enumerate(df[website_column].fillna(""), start=1):
         text, status = fetch_website_text(session, str(raw_url))
-        scraped_texts.append(text)
+        website_descriptions.append(text)
         scrape_statuses.append(status)
 
         labels, confidence_map, evidence_map = classify_text(text, min_hits=min_hits)
@@ -248,9 +246,9 @@ def classify_dataframe(
 
     result = df.copy()
     result["scrape_status"] = scrape_statuses
-    result["scraped_text"] = scraped_texts
-    result["cta_labels"] = cta_labels_out
-    result["cta_confidence"] = cta_confidence_out
+    result["WebsiteDescription"] = website_descriptions
+    result["Predicted_CTA(s)"] = cta_labels_out
+    result["Confidence"] = cta_confidence_out
     result["cta_evidence"] = cta_evidence_out
 
     return result
