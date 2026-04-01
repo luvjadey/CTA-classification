@@ -1,5 +1,6 @@
 import argparse
 import logging
+import os
 import re
 import time
 from typing import Dict, List, Optional, Tuple
@@ -181,43 +182,49 @@ def classify_with_ollama(
 
 
 # batching avoids hammering ollama with all rows at once — lets each group finish before starting the next
+# writes results to disk after every batch so ctrl+c or a crash won't lose progress
 def classify_dataframe(
     df: pd.DataFrame,
+    output_path: str,
+    append_mode: bool,
     website_column: str,
     sleep_seconds: float,
     model: str,
     ollama_url: str,
     batch_size: int,
     confidence_threshold: float,
+    total_rows: int,
     lead_description_column: str = "LeadDescription",
-) -> pd.DataFrame:
+) -> None:
     if website_column not in df.columns:
         raise ValueError(f"Column '{website_column}' not found in CSV.")
 
     requests_cache.install_cache("cta_http_cache", backend="sqlite", expire_after=60 * 60 * 24)
     session = requests.Session()
 
-    website_descriptions: List[str] = []
-    scrape_statuses: List[str] = []
-    cta_labels_out: List[str] = []
-    cta_confidence_out: List[str] = []
-    needs_review_out: List[bool] = []
-
     total = len(df)
     has_lead_desc = lead_description_column in df.columns
+    # first write includes header only if we're not appending to an existing file
+    first_write = not append_mode
 
     for batch_start in range(0, total, batch_size):
         batch_end = min(batch_start + batch_size, total)
-        batch = df.iloc[batch_start:batch_end]
-        logging.info("Processing batch rows %s-%s of %s", batch_start + 1, batch_end, total)
+        batch = df.iloc[batch_start:batch_end].copy()
+        logging.info("Processing batch rows %s-%s of %s total", batch_start + 1, batch_end, total_rows)
+
+        batch_scrape_statuses: List[str] = []
+        batch_website_descriptions: List[str] = []
+        batch_cta_labels: List[str] = []
+        batch_confidence: List[str] = []
+        batch_needs_review: List[bool] = []
 
         for _, row in batch.iterrows():
             raw_url = str(row.get(website_column, ""))
             lead_desc = str(row.get(lead_description_column, "")) if has_lead_desc else ""
 
             text, status = fetch_website_text(session, raw_url)
-            website_descriptions.append(text)
-            scrape_statuses.append(status)
+            batch_scrape_statuses.append(status)
+            batch_website_descriptions.append(text)
 
             # combine scraped website text with the salesforce lead description as one payload
             website_snippet = text[:1500].strip()
@@ -233,25 +240,24 @@ def classify_dataframe(
             max_confidence = max((m.confidence for m in result.classifications), default=0.0)
             needs_review = len(labels) == 0 or max_confidence < confidence_threshold
 
-            cta_labels_out.append("; ".join(labels))
-            cta_confidence_out.append(", ".join(confidence_parts))
-            needs_review_out.append(needs_review)
+            batch_cta_labels.append("; ".join(labels))
+            batch_confidence.append(", ".join(confidence_parts))
+            batch_needs_review.append(needs_review)
 
-            logging.info(
-                "row %s/%s url=%s status=%s labels=%s",
-                batch_end, total, raw_url, status, labels,
-            )
+            logging.info("url=%s status=%s labels=%s", raw_url, status, labels)
             if sleep_seconds > 0:
                 time.sleep(sleep_seconds)
 
-    result_df = df.copy()
-    result_df["scrape_status"] = scrape_statuses
-    result_df["WebsiteDescription"] = website_descriptions
-    result_df["Predicted_CTA(s)"] = cta_labels_out
-    result_df["Confidence"] = cta_confidence_out
-    result_df["needs_review"] = needs_review_out
+        # write this batch to disk immediately so progress isn't lost if interrupted
+        batch["scrape_status"] = batch_scrape_statuses
+        batch["WebsiteDescription"] = batch_website_descriptions
+        batch["Predicted_CTA(s)"] = batch_cta_labels
+        batch["Confidence"] = batch_confidence
+        batch["needs_review"] = batch_needs_review
 
-    return result_df
+        batch.to_csv(output_path, mode="a", header=first_write, index=False)
+        first_write = False
+        logging.info("Saved batch to %s", output_path)
 
 
 def parse_args() -> argparse.Namespace:
@@ -308,21 +314,44 @@ def main() -> None:
     )
 
     logging.info("Reading input CSV: %s", args.input)
-    df = pd.read_csv(args.input)
-    logging.info("Loaded %s rows", len(df))
+    df = pd.read_csv(args.input, encoding="cp1252")
+    total_rows = len(df)
+    logging.info("Loaded %s rows", total_rows)
 
-    enriched = classify_dataframe(
-        df=df,
-        website_column=args.website_column,
-        sleep_seconds=args.sleep_seconds,
-        model=args.model,
-        ollama_url=args.ollama_url,
-        batch_size=args.batch_size,
-        confidence_threshold=args.confidence_threshold,
-    )
+    # resume from where we left off if the output file already exists
+    start_row = 0
+    append_mode = False
+    if os.path.exists(args.output):
+        try:
+            existing = pd.read_csv(args.output)
+            start_row = len(existing)
+            append_mode = True
+            logging.info("Resuming — found %s already processed rows, starting at row %s", start_row, start_row + 1)
+        except Exception:
+            logging.warning("Could not read existing output file — starting fresh")
 
-    enriched.to_csv(args.output, index=False)
-    logging.info("Wrote enriched output to: %s", args.output)
+    df = df.iloc[start_row:].reset_index(drop=True)
+
+    if len(df) == 0:
+        logging.info("All rows already processed. Output is at: %s", args.output)
+        return
+
+    try:
+        classify_dataframe(
+            df=df,
+            output_path=args.output,
+            append_mode=append_mode,
+            website_column=args.website_column,
+            sleep_seconds=args.sleep_seconds,
+            model=args.model,
+            ollama_url=args.ollama_url,
+            batch_size=args.batch_size,
+            confidence_threshold=args.confidence_threshold,
+            total_rows=total_rows,
+        )
+        logging.info("Done. Results saved to: %s", args.output)
+    except KeyboardInterrupt:
+        logging.info("Stopped by user — partial results saved to: %s", args.output)
 
 
 if __name__ == "__main__":
