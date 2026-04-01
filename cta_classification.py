@@ -8,130 +8,64 @@ from urllib.parse import urlparse
 import pandas as pd
 import requests
 import requests_cache
-from bs4 import BeautifulSoup 
+from bs4 import BeautifulSoup
+from pydantic import BaseModel, Field, ValidationError
 
-#rule-based classifier, keywords/phrases searched
-CTA_REFERENCE: Dict[str, List[str]] = {
-    "Applied Artificial Intelligence": [
-        "artificial intelligence",
-        "ai",
-        "machine learning",
-        "ml",
-        "deep learning",
-        "neural network",
-        "computer vision",
-        "edge ai",
-        "autonomy",
-        "autonomous",
-        "human-machine teaming",
-        "decision support",
-        "predictive analytics",
-        "data fusion",
-        "sensor fusion",
-        "perception",
-    ],
-    "Biomanufacturing": [
-        "biomanufacturing",
-        "bio-manufacturing",
-        "synthetic biology",
-        "engineered biology",
-        "living systems",
-        "bioprocessing",
-        "fermentation",
-        "genetically engineered",
-        "bio-derived",
-        "biological production",
-    ],
-    "Quantum and Battlefield Information Dominance": [
-        "quantum sensing",
-        "quantum computing",
-        "quantum encryption",
-        "post-quantum",
-        "pqc",
-        "secure communications",
-        "encrypted communications",
-        "tactical communications",
-        "data link",
-        "secure datalink",
-        "resilient comms",
-        "mesh network",
-        "mesh networking",
-        "manet",
-        "tactical radio",
-        "c2",
-        "command and control",
-        "c4isr",
-        "isr",
-        "situational awareness",
-        "sigint",
-        "signals intelligence",
-        "electronic warfare",
-        "ew",
-        "electromagnetic spectrum",
-        "spectrum operations",
-        "pnt",
-        "navigation and timing",
-        "cross-domain",
-        "cross domain",
-        "zero trust",
-        "cyber defense",
-        "cybersecurity",
-    ],
-    "Contested Logistics Technologies": [
-        "contested logistics",
-        "sustainment",
-        "resupply",
-        "supply chain",
-        "supply-chain",
-        "denied environments",
-        "austere environments",
-        "expeditionary",
-        "field deployable",
-        "rapid deployment",
-        "off-grid",
-        "mobile power",
-        "energy resilience",
-        "distributed manufacturing",
-        "point-of-need",
-        "point of need",
-        "additive manufacturing",
-        "3d printing",
-        "spare parts",
-    ],
-    "Scaled Directed Energy": [
-        "directed energy",
-        "high-energy laser",
-        "high energy laser",
-        "hel",
-        "high-power microwave",
-        "high power microwave",
-        "hpm",
-        "laser weapon",
-        "microwave weapon",
-        "counter-drone laser",
-        "counter uas laser",
-        "beam control",
-        "beam director",
-        "speed-of-light",
-    ],
-    "Scaled Hypersonics": [
-        "hypersonic",
-        "mach 5",
-        "mach 6",
-        "mach 7",
-        "mach 8",
-        "scramjet",
-        "boost-glide",
-        "boost glide",
-        "glide vehicle",
-        "hypersonic missile",
-        "thermal protection",
-        "reentry vehicle",
-        "high-speed propulsion",
-        "high speed propulsion",
-        "hypersonic flight",
-    ],
+# the six official dod critical technology areas from cto.mil — no "other" category
+# descriptions are used verbatim in the ollama prompt so the model knows exactly what each cta means
+CTA_DESCRIPTIONS: Dict[str, str] = {
+    "Applied Artificial Intelligence": (
+        "Transforming the Department into an AI-First organization to revolutionize decision-making "
+        "and operational efficiency. Covers machine learning, deep learning, computer vision, autonomous "
+        "systems, human-machine teaming, predictive analytics, data fusion, sensor fusion, edge AI, "
+        "and AI-driven decision support tools for warfighters."
+    ),
+    "Biomanufacturing": (
+        "Harnessing living systems to produce critical capabilities and substances at scale, eliminating "
+        "supply chain vulnerabilities and enhancing resilience. Includes synthetic biology, engineered "
+        "organisms, bioprocessing, fermentation, bio-derived materials, biological production at scale, "
+        "and biotechnology for sustainment and operational applications."
+    ),
+    "Contested Logistics Technologies": (
+        "Overcoming the challenges of disrupted or denied logistics to ensure seamless resupply and "
+        "operational continuity in contested environments. Covers advanced energy storage, additive "
+        "manufacturing and 3D printing for spare parts, mobile power, autonomous resupply, field-deployable "
+        "systems, supply chain resilience, and technologies that reduce logistics burden on warfighters."
+    ),
+    "Quantum and Battlefield Information Dominance": (
+        "Delivering advanced capabilities to maintain communications, precision navigation and timing (PNT), "
+        "and electromagnetic spectrum maneuverability, even in degraded or denied environments. Covers quantum "
+        "computing, quantum sensing, quantum encryption, post-quantum cryptography, secure and tactical "
+        "communications, command and control (C2/C4ISR), electronic warfare, signals intelligence (SIGINT), "
+        "cybersecurity, zero trust, ISR, situational awareness, and mesh/tactical networking."
+    ),
+    "Scaled Hypersonics": (
+        "Fielding Mach 5+ hypersonic weapons en masse to strike targets with unmatched speed, precision, "
+        "and survivability. Covers hypersonic missile development, scramjet propulsion, boost-glide vehicles, "
+        "thermal protection systems, reentry vehicles, high-speed propulsion, and hypersonic flight test "
+        "and manufacturing at scale."
+    ),
+    "Scaled Directed Energy": (
+        "Breaking through affordability and production barriers to deliver cost-effective, high-energy "
+        "solutions capable of neutralizing threats with precision. Covers high-energy lasers (HEL), "
+        "high-power microwave (HPM) systems, beam control and directors, counter-drone laser systems, "
+        "counter-UAS directed energy, and speed-of-light engagement capabilities."
+    ),
 }
+
+# valid cta label set used for validation — keeps the model from hallucinating new categories
+VALID_CTA_LABELS = set(CTA_DESCRIPTIONS.keys())
+
+
+# pydantic models for structured ollama output — following the pattern from the ollama structured output docs
+class CTAMatch(BaseModel):
+    label: str = Field(description="Exact CTA name from the provided list")
+    confidence: float = Field(ge=0, le=1, description="Confidence score between 0 and 1")
+    evidence: Optional[str] = Field(None, description="Short phrase from the text supporting this match")
+
+
+class CTAResult(BaseModel):
+    classifications: List[CTAMatch]
 
 #if url is not a string, return None
 def normalize_url(url: str) -> Optional[str]:
@@ -192,32 +126,73 @@ def fetch_website_text(session: requests.Session, url: str, timeout: int = 12) -
 
     return "", f"request_failed:{last_error[:200]}"
 
-#keyword-based classification, list of matches, numeric confidence score
-def classify_text(text: str, min_hits: int = 1) -> Tuple[List[str], Dict[str, float], Dict[str, List[str]]]:
-    lowered = text.lower()
-    labels: List[str] = []
-    confidence_by_label: Dict[str, float] = {}
-    evidence_by_label: Dict[str, List[str]] = {}
+# temperature=0 is critical here — we need deterministic structured output, not creative generation
+# higher temps cause the model to return inconsistent json keys or make up cta names
+def classify_with_ollama(
+    combined_text: str,
+    model: str,
+    ollama_url: str,
+) -> CTAResult:
+    category_lines = "\n".join(
+        f"- {label}: {desc}" for label, desc in CTA_DESCRIPTIONS.items()
+    )
 
-    for label, keywords in CTA_REFERENCE.items():
-        hits = [kw for kw in keywords if kw in lowered]
-        if len(hits) >= min_hits:
-            labels.append(label)
-            confidence = min(1.0, round(len(hits) / max(3, len(keywords) / 4), 2))
-            confidence_by_label[label] = confidence
-            evidence_by_label[label] = hits[:8]
+    # being explicit about 0.90+ confidence is what fixes the low-score problem from the keyword approach
+    # old formula divided hit count by too large a denominator and could never reach 0.90
+    prompt = (
+        "You are a DoD defense technology analyst. Classify the defense company below "
+        "into DoD Critical Technology Areas (CTAs).\n\n"
+        "Rules:\n"
+        "- Only include a CTA if the company clearly and directly operates in that area\n"
+        "- When a company clearly fits a CTA, assign confidence 0.90 or higher\n"
+        "- You may return multiple CTAs if the company spans more than one area\n"
+        "- Use the EXACT label names listed below — do not create new categories\n"
+        "- If nothing fits, return an empty classifications list\n\n"
+        f"Official CTAs:\n{category_lines}\n\n"
+        f"Company Information:\n{combined_text}\n\n"
+        'Return a JSON object with key "classifications" containing an array of matches. '
+        'Each match needs: "label" (exact name), "confidence" (0.0-1.0), "evidence" (brief supporting phrase).'
+    )
 
-    return labels, confidence_by_label, evidence_by_label
+    schema = CTAResult.model_json_schema()
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "format": schema,
+        "stream": False,
+        "options": {"temperature": 0},
+    }
+
+    try:
+        response = requests.post(
+            f"{ollama_url}/api/generate",
+            json=payload,
+            timeout=120,
+        )
+        response.raise_for_status()
+        content = response.json().get("response", "{}")
+        result = CTAResult.model_validate_json(content)
+        # strip out anything the model hallucinated that isn't in our official 6-cta list
+        valid = [m for m in result.classifications if m.label in VALID_CTA_LABELS]
+        return CTAResult(classifications=valid)
+    except (requests.RequestException, ValidationError, ValueError) as exc:
+        logging.warning("ollama classification failed: %s", exc)
+        return CTAResult(classifications=[])
 
 
+# batching avoids hammering ollama with all rows at once — lets each group finish before starting the next
 def classify_dataframe(
     df: pd.DataFrame,
     website_column: str,
     sleep_seconds: float,
-    min_hits: int,
+    model: str,
+    ollama_url: str,
+    batch_size: int,
+    confidence_threshold: float,
+    lead_description_column: str = "LeadDescription",
 ) -> pd.DataFrame:
     if website_column not in df.columns:
-        raise ValueError(f"Column '{website_column}' was not found in CSV.")
+        raise ValueError(f"Column '{website_column}' not found in CSV.")
 
     requests_cache.install_cache("cta_http_cache", backend="sqlite", expire_after=60 * 60 * 24)
     session = requests.Session()
@@ -226,39 +201,64 @@ def classify_dataframe(
     scrape_statuses: List[str] = []
     cta_labels_out: List[str] = []
     cta_confidence_out: List[str] = []
-    cta_evidence_out: List[str] = []
+    needs_review_out: List[bool] = []
 
-    for idx, raw_url in enumerate(df[website_column].fillna(""), start=1):
-        text, status = fetch_website_text(session, str(raw_url))
-        website_descriptions.append(text)
-        scrape_statuses.append(status)
+    total = len(df)
+    has_lead_desc = lead_description_column in df.columns
 
-        labels, confidence_map, evidence_map = classify_text(text, min_hits=min_hits)
-        cta_labels_out.append("; ".join(labels))
-        cta_confidence_out.append(", ".join([f"{k}:{v:.2f}" for k, v in confidence_map.items()]))
-        cta_evidence_out.append(
-            " | ".join([f"{k}: {', '.join(v)}" for k, v in evidence_map.items()])
-        )
+    for batch_start in range(0, total, batch_size):
+        batch_end = min(batch_start + batch_size, total)
+        batch = df.iloc[batch_start:batch_end]
+        logging.info("Processing batch rows %s-%s of %s", batch_start + 1, batch_end, total)
 
-        logging.info("Processed row %s/%s url=%s status=%s labels=%s", idx, len(df), raw_url, status, labels)
-        if sleep_seconds > 0:
-            time.sleep(sleep_seconds)
+        for _, row in batch.iterrows():
+            raw_url = str(row.get(website_column, ""))
+            lead_desc = str(row.get(lead_description_column, "")) if has_lead_desc else ""
 
-    result = df.copy()
-    result["scrape_status"] = scrape_statuses
-    result["WebsiteDescription"] = website_descriptions
-    result["Predicted_CTA(s)"] = cta_labels_out
-    result["Confidence"] = cta_confidence_out
-    result["cta_evidence"] = cta_evidence_out
+            text, status = fetch_website_text(session, raw_url)
+            website_descriptions.append(text)
+            scrape_statuses.append(status)
 
-    return result
+            # combine scraped website text with the salesforce lead description as one payload
+            website_snippet = text[:1500].strip()
+            lead_snippet = lead_desc[:500].strip()
+            combined = (
+                f"Website content:\n{website_snippet}\n\nSalesforce Description:\n{lead_snippet}"
+            ).strip()
+
+            result = classify_with_ollama(combined, model=model, ollama_url=ollama_url)
+
+            labels = [m.label for m in result.classifications]
+            confidence_parts = [f"{m.label}:{m.confidence:.2f}" for m in result.classifications]
+            max_confidence = max((m.confidence for m in result.classifications), default=0.0)
+            needs_review = len(labels) == 0 or max_confidence < confidence_threshold
+
+            cta_labels_out.append("; ".join(labels))
+            cta_confidence_out.append(", ".join(confidence_parts))
+            needs_review_out.append(needs_review)
+
+            logging.info(
+                "row %s/%s url=%s status=%s labels=%s",
+                batch_end, total, raw_url, status, labels,
+            )
+            if sleep_seconds > 0:
+                time.sleep(sleep_seconds)
+
+    result_df = df.copy()
+    result_df["scrape_status"] = scrape_statuses
+    result_df["WebsiteDescription"] = website_descriptions
+    result_df["Predicted_CTA(s)"] = cta_labels_out
+    result_df["Confidence"] = cta_confidence_out
+    result_df["needs_review"] = needs_review_out
+
+    return result_df
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Enrich Salesforce leads with scraped website text and classify each company "
-            "into DoD Critical Technology Areas (CTA)."
+            "into DoD Critical Technology Areas (CTAs) using a local Ollama LLM."
         )
     )
     parser.add_argument("--input", required=True, help="Path to input Salesforce leads CSV.")
@@ -269,16 +269,32 @@ def parse_args() -> argparse.Namespace:
         help="CSV column containing company website URLs (default: Website).",
     )
     parser.add_argument(
+        "--model",
+        default="llama3.2",
+        help="Ollama model to use for classification (default: llama3.2).",
+    )
+    parser.add_argument(
+        "--ollama-url",
+        default="http://localhost:11434",
+        help="Base URL for the Ollama API (default: http://localhost:11434).",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=5,
+        help="Number of rows to process per batch (default: 5).",
+    )
+    parser.add_argument(
+        "--confidence-threshold",
+        type=float,
+        default=0.90,
+        help="Flag rows for review when max confidence is below this value (default: 0.90).",
+    )
+    parser.add_argument(
         "--sleep-seconds",
         type=float,
         default=0.0,
-        help="Delay between requests to be polite to websites.",
-    )
-    parser.add_argument(
-        "--min-hits",
-        type=int,
-        default=1,
-        help="Minimum keyword hits required to assign a CTA label.",
+        help="Delay in seconds between web requests (default: 0.0).",
     )
     parser.add_argument("--log-level", default="INFO", help="Logging level (DEBUG, INFO, etc.).")
     return parser.parse_args()
@@ -299,11 +315,14 @@ def main() -> None:
         df=df,
         website_column=args.website_column,
         sleep_seconds=args.sleep_seconds,
-        min_hits=args.min_hits,
+        model=args.model,
+        ollama_url=args.ollama_url,
+        batch_size=args.batch_size,
+        confidence_threshold=args.confidence_threshold,
     )
 
     enriched.to_csv(args.output, index=False)
-    logging.info("Wrote enriched output CSV: %s", args.output)
+    logging.info("Wrote enriched output to: %s", args.output)
 
 
 if __name__ == "__main__":
