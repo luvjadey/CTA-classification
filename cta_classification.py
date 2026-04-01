@@ -139,31 +139,20 @@ def classify_with_ollama(
     )
 
     # being explicit about 0.90+ confidence is what fixes the low-score problem from the keyword approach
-    # small models follow examples much better than abstract rules — concrete yes/no cases are key
+    # old formula divided hit count by too large a denominator and could never reach 0.90
     prompt = (
-        "You are a DoD defense technology analyst. Classify the company below into DoD Critical Technology Areas (CTAs).\n\n"
-        "IMPORTANT — most companies do NOT qualify. Only classify when the company's core product is a defense technology.\n\n"
-        "Examples of companies that get EMPTY classifications (return []):\n"
-        "- kids finance app → not defense tech → []\n"
-        "- aircraft document management software → not defense tech → []\n"
-        "- shrimp farming → not defense tech → []\n"
-        "- business analytics platform → not defense tech → []\n"
-        "- alcohol dispensing software → not defense tech → []\n\n"
-        "Examples of correct classifications:\n"
-        "- company that builds high-energy laser weapons → Scaled Directed Energy: 0.95\n"
-        "- company developing autonomous underwater vehicles for Navy ISR → Applied Artificial Intelligence: 0.92\n"
-        "- company making hypersonic missile propulsion systems → Scaled Hypersonics: 0.97\n"
-        "- company producing synthetic biology for military sustainment → Biomanufacturing: 0.91\n\n"
+        "You are a DoD defense technology analyst. Classify the defense company below "
+        "into DoD Critical Technology Areas (CTAs).\n\n"
         "Rules:\n"
-        "- Only classify if the company's PRIMARY product or service is a weapon, military sensor, defense system, or dual-use military technology\n"
-        "- Do NOT classify based on indirect or tangential connections to defense\n"
-        "- Return multiple CTAs only if the company genuinely operates across multiple defense areas\n"
-        "- Use the EXACT label names listed below\n"
-        "- When confident, use 0.90 or higher\n\n"
+        "- Only include a CTA if the company clearly and directly operates in that area\n"
+        "- When a company clearly fits a CTA, assign confidence 0.90 or higher\n"
+        "- You may return multiple CTAs if the company spans more than one area\n"
+        "- Use the EXACT label names listed below — do not create new categories\n"
+        "- If nothing fits, return an empty classifications list\n\n"
         f"Official CTAs:\n{category_lines}\n\n"
         f"Company Information:\n{combined_text}\n\n"
-        'Return a JSON object with key "classifications". '
-        'Each item needs: "label" (exact CTA name), "confidence" (0.0-1.0), "evidence" (direct quote from the text).'
+        'Return a JSON object with key "classifications" containing an array of matches. '
+        'Each match needs: "label" (exact name), "confidence" (0.0-1.0), "evidence" (brief supporting phrase).'
     )
 
     schema = CTAResult.model_json_schema()
@@ -184,8 +173,8 @@ def classify_with_ollama(
         response.raise_for_status()
         content = response.json().get("response", "{}")
         result = CTAResult.model_validate_json(content)
-        # strip out hallucinated labels and anything the model returned with 0.00 confidence
-        valid = [m for m in result.classifications if m.label in VALID_CTA_LABELS and m.confidence > 0.0]
+        # strip out anything the model hallucinated that isn't in our official 6-cta list
+        valid = [m for m in result.classifications if m.label in VALID_CTA_LABELS]
         return CTAResult(classifications=valid)
     except (requests.RequestException, ValidationError, ValueError) as exc:
         logging.warning("ollama classification failed: %s", exc)
@@ -246,9 +235,11 @@ def classify_dataframe(
 
             result = classify_with_ollama(combined, model=model, ollama_url=ollama_url)
 
-            labels = [m.label for m in result.classifications]
-            confidence_parts = [f"{m.label}:{m.confidence:.2f}" for m in result.classifications]
-            max_confidence = max((m.confidence for m in result.classifications), default=0.0)
+            # drop 0.00 scores — the model sometimes returns all 6 ctAs with zeros for the ones that don't fit
+            matched = [m for m in result.classifications if m.confidence > 0.0]
+            labels = [m.label for m in matched]
+            confidence_parts = [f"{m.label}:{m.confidence:.2f}" for m in matched]
+            max_confidence = max((m.confidence for m in matched), default=0.0)
             needs_review = len(labels) == 0 or max_confidence < confidence_threshold
 
             batch_cta_labels.append("; ".join(labels))
