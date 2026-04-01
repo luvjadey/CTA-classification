@@ -139,20 +139,31 @@ def classify_with_ollama(
     )
 
     # being explicit about 0.90+ confidence is what fixes the low-score problem from the keyword approach
-    # old formula divided hit count by too large a denominator and could never reach 0.90
+    # small models follow examples much better than abstract rules — concrete yes/no cases are key
     prompt = (
-        "You are a DoD defense technology analyst. Classify the defense company below "
-        "into DoD Critical Technology Areas (CTAs).\n\n"
+        "You are a DoD defense technology analyst. Classify the company below into DoD Critical Technology Areas (CTAs).\n\n"
+        "IMPORTANT — most companies do NOT qualify. Only classify when the company's core product is a defense technology.\n\n"
+        "Examples of companies that get EMPTY classifications (return []):\n"
+        "- kids finance app → not defense tech → []\n"
+        "- aircraft document management software → not defense tech → []\n"
+        "- shrimp farming → not defense tech → []\n"
+        "- business analytics platform → not defense tech → []\n"
+        "- alcohol dispensing software → not defense tech → []\n\n"
+        "Examples of correct classifications:\n"
+        "- company that builds high-energy laser weapons → Scaled Directed Energy: 0.95\n"
+        "- company developing autonomous underwater vehicles for Navy ISR → Applied Artificial Intelligence: 0.92\n"
+        "- company making hypersonic missile propulsion systems → Scaled Hypersonics: 0.97\n"
+        "- company producing synthetic biology for military sustainment → Biomanufacturing: 0.91\n\n"
         "Rules:\n"
-        "- Only include a CTA if the company clearly and directly operates in that area\n"
-        "- When a company clearly fits a CTA, assign confidence 0.90 or higher\n"
-        "- You may return multiple CTAs if the company spans more than one area\n"
-        "- Use the EXACT label names listed below — do not create new categories\n"
-        "- If nothing fits, return an empty classifications list\n\n"
+        "- Only classify if the company's PRIMARY product or service is a weapon, military sensor, defense system, or dual-use military technology\n"
+        "- Do NOT classify based on indirect or tangential connections\n"
+        "- Return multiple CTAs only if the company genuinely operates across multiple defense areas\n"
+        "- Use the EXACT label names below\n"
+        "- When confident, use 0.90 or higher\n\n"
         f"Official CTAs:\n{category_lines}\n\n"
         f"Company Information:\n{combined_text}\n\n"
-        'Return a JSON object with key "classifications" containing an array of matches. '
-        'Each match needs: "label" (exact name), "confidence" (0.0-1.0), "evidence" (brief supporting phrase).'
+        'Return a JSON object with key "classifications". '
+        'Each item needs: "label" (exact CTA name), "confidence" (0.0-1.0), "evidence" (direct quote from the text).'
     )
 
     schema = CTAResult.model_json_schema()
